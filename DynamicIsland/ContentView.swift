@@ -69,6 +69,7 @@ struct ContentView: View {
     /// Whether the closed activity can gather its wings on one side.
     @State private var closedWingsGatherable = false
     @ObservedObject var capsLockManager = CapsLockManager.shared
+    @ObservedObject var claudeNotchStore = ClaudeNotchStore.shared
     @ObservedObject var extensionLiveActivityManager = ExtensionLiveActivityManager.shared
     @ObservedObject var extensionNotchExperienceManager = ExtensionNotchExperienceManager.shared
     @ObservedObject var localSendService = LocalSendService.shared
@@ -1256,6 +1257,8 @@ struct ContentView: View {
                       } else if vm.notchState == .closed && capsLockManager.isCapsLockActive && Defaults[.enableCapsLockIndicator] && !vm.hideOnClosed && !lockScreenManager.isLocked {
                           InlineHUD(type: .constant(.capsLock), value: .constant(1.0), icon: .constant(""), hoverAnimation: $isHovering, gestureProgress: $gestureProgress)
                               .transition(AnyTransition.move(edge: .trailing).combined(with: .opacity))
+                      } else if vm.notchState == .closed && claudeNotchStore.banner != nil && !vm.hideOnClosed && !lockScreenManager.isLocked {
+                          AgentLiveActivity()
                       } else if canShowMusicDuringExpansion && musicPairingEligible {
                           MusicLiveActivity(secondary: musicSecondary)
                               .id("closed-music-live-activity")

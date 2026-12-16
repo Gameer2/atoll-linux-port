@@ -39,10 +39,13 @@ final class ClaudeNotchPanelController {
         panel.contentView = NSHostingView(rootView: ClaudeNotchCard(store: store, notchHeight: Self.notchHeight))
         self.panel = panel
 
-        store.$approvals.combineLatest(store.$banner)
+        // Only approvals use this panel; every other agent alert is a pill inside
+        // Atoll's own notch. The panel also steps aside while Atoll shows a HUD
+        // (volume, brightness, …), so the two never draw on top of each other.
+        store.$approvals.combineLatest(DynamicIslandViewCoordinator.shared.$sneakPeek.map(\.show).removeDuplicates())
             .receive(on: RunLoop.main)
-            .sink { [weak self] approvals, banner in
-                self?.layout(hasApproval: !approvals.isEmpty, banner: banner)
+            .sink { [weak self] approvals, hudShowing in
+                self?.layout(hasApproval: !approvals.isEmpty, hudShowing: hudShowing)
             }
             .store(in: &cancellables)
 
@@ -50,7 +53,7 @@ final class ClaudeNotchPanelController {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 guard let self else { return }
-                self.layout(hasApproval: !self.store.approvals.isEmpty, banner: self.store.banner)
+                self.layout(hasApproval: !self.store.approvals.isEmpty, hudShowing: DynamicIslandViewCoordinator.shared.sneakPeek.show)
             }
             .store(in: &cancellables)
     }
@@ -64,19 +67,13 @@ final class ClaudeNotchPanelController {
         return top > 0 ? top : 24
     }
 
-    private func layout(hasApproval: Bool, banner: ClaudeBanner?) {
+    private func layout(hasApproval: Bool, hudShowing: Bool) {
         guard let panel, let screen = Self.notchScreen else { return }
-        let size: CGSize
-        if hasApproval {
-            size = CGSize(width: 460, height: Self.notchHeight + 132)
-        } else if let banner {
-            size = banner.kind == .status
-                ? CGSize(width: 380, height: Self.notchHeight + 30)
-                : CGSize(width: 460, height: Self.notchHeight + 62)
-        } else {
+        guard hasApproval, !hudShowing else {
             panel.orderOut(nil)
             return
         }
+        let size = CGSize(width: 460, height: Self.notchHeight + 132)
         let frame = NSRect(
             x: screen.frame.midX - size.width / 2,
             y: screen.frame.maxY - size.height,
@@ -117,8 +114,6 @@ struct ClaudeNotchCard: View {
             Group {
                 if let approval = store.approvals.first {
                     approvalView(approval)
-                } else if let banner = store.banner {
-                    bannerView(banner)
                 }
             }
             .padding(.horizontal, 18)
@@ -168,46 +163,6 @@ struct ClaudeNotchCard: View {
                         .buttonStyle(NotchButtonStyle(kind: .primary))
                 }
             }
-        }
-    }
-
-    private func bannerView(_ banner: ClaudeBanner) -> some View {
-        HStack(spacing: 10) {
-            icon(for: banner)
-            if banner.kind == .status {
-                Text(banner.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                Text(banner.subtitle).font(.system(size: 12)).foregroundStyle(.gray).lineLimit(1)
-                Spacer(minLength: 0)
-                if store.workingCount > 1 {
-                    Text("\(store.workingCount) running").font(.system(size: 11)).foregroundStyle(.gray)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(banner.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                    Text(banner.subtitle).font(.system(size: 12)).foregroundStyle(.gray).lineLimit(2)
-                }
-                Spacer(minLength: 0)
-            }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if banner.kind != .status { Self.open(banner.agent) }
-            store.dismissBanner()
-        }
-    }
-
-    @ViewBuilder
-    private func icon(for banner: ClaudeBanner) -> some View {
-        let tint = banner.agent == .codex ? Color.white : claudeOrange
-        switch banner.kind {
-        case .status:
-            Circle().fill(tint).frame(width: 8, height: 8)
-        case .done:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        case .waiting:
-            Image(systemName: "bubble.left.fill").foregroundStyle(tint)
-        case .warning:
-            Image(systemName: "gauge.with.dots.needle.67percent").foregroundStyle(.orange)
         }
     }
 

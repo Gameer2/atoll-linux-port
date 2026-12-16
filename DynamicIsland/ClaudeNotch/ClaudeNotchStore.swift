@@ -137,7 +137,7 @@ final class ClaudeNotchStore: ObservableObject {
             let input = event["tool_input"] as? [String: Any] ?? [:]
             // Only plan steps reach the notch, not every action.
             if let step = advancePlan(sessionID, tool: tool, input: input) {
-                show(ClaudeBanner(kind: .status, agent: agent, title: project, subtitle: step), for: 6)
+                show(ClaudeBanner(kind: .status, agent: agent, title: step.text, subtitle: step.position), for: 4)
             }
             reply(nil)
 
@@ -147,15 +147,14 @@ final class ClaudeNotchStore: ObservableObject {
 
         case "Notification":
             if (event["notification_type"] as? String) == "idle_prompt" {
-                show(ClaudeBanner(kind: .waiting, agent: agent, title: "\(agent.name) is waiting for you", subtitle: project), for: 6)
+                show(ClaudeBanner(kind: .waiting, agent: agent, title: "\(agent.name) needs you", subtitle: project), for: 5)
                 Self.playSound("Tink")
             }
             reply(nil)
 
         case "Stop":
             markWorking(sessionID, project: project, false)
-            let message = event["last_assistant_message"] as? String ?? ""
-            show(ClaudeBanner(kind: .done, agent: agent, title: "\(agent.name) finished · \(project)", subtitle: Self.summary(of: message)), for: 7)
+            show(ClaudeBanner(kind: .done, agent: agent, title: "\(project) done", subtitle: ""), for: 4)
             Self.playSound("Glass")
             if Defaults[.enableLLMUsageFeature] { LLMUsageManager.shared.refreshAll(force: true) }
             reply(nil)
@@ -166,8 +165,7 @@ final class ClaudeNotchStore: ObservableObject {
             reply(nil)
 
         case "agent-turn-complete": // Codex `notify`
-            let message = event["last-assistant-message"] as? String ?? ""
-            show(ClaudeBanner(kind: .done, agent: .codex, title: "Codex finished", subtitle: Self.summary(of: message)), for: 7)
+            show(ClaudeBanner(kind: .done, agent: .codex, title: "Codex done", subtitle: ""), for: 4)
             Self.playSound("Glass")
             reply(nil)
 
@@ -181,7 +179,7 @@ final class ClaudeNotchStore: ObservableObject {
     /// Reads the agent's own task list (Claude Code's TodoWrite / Task tools,
     /// the Claude app's plan, Codex's update_plan) and returns a line such as
     /// "Step 2/5 · Write the tests" when the step in progress changes.
-    private func advancePlan(_ sessionID: String, tool: String, input: [String: Any]) -> String? {
+    private func advancePlan(_ sessionID: String, tool: String, input: [String: Any]) -> (text: String, position: String)? {
         guard var session = sessions[sessionID] else { return nil }
         let before = session.currentStep
         let oldPlan = session.plan
@@ -221,7 +219,7 @@ final class ClaudeNotchStore: ObservableObject {
         guard let index = session.currentStep, index < session.plan.count else { return nil }
         let previous = before.flatMap { $0 < oldPlan.count ? oldPlan[$0] : nil }
         guard index != before || session.plan[index] != previous else { return nil }
-        return "Step \(index + 1)/\(session.plan.count) · \(Self.visible(session.plan[index]))"
+        return (Self.visible(session.plan[index]), "\(index + 1)/\(session.plan.count)")
     }
 
     // MARK: - Approvals
@@ -351,13 +349,7 @@ final class ClaudeNotchStore: ObservableObject {
             let key = "\(agent.rawValue)-\(label)-\(limit.resetsAt?.timeIntervalSince1970 ?? 0)"
             guard !warnedWindows.contains(key) else { continue }
             warnedWindows.insert(key)
-            var subtitle = "\(Int((limit.fraction * 100).rounded()))% of your \(label) limit used"
-            if let reset = limit.resetsAt {
-                let formatter = RelativeDateTimeFormatter()
-                formatter.unitsStyle = .short
-                subtitle += " · resets \(formatter.localizedString(for: reset, relativeTo: Date()))"
-            }
-            show(ClaudeBanner(kind: .warning, agent: agent, title: "\(agent.name) usage is high", subtitle: subtitle), for: 8)
+            show(ClaudeBanner(kind: .warning, agent: agent, title: "\(agent.name) \(Int((limit.fraction * 100).rounded()))%", subtitle: label == "5-hour" ? "5h limit" : "week limit"), for: 6)
             Self.playSound("Funk")
         }
     }
