@@ -154,13 +154,19 @@ struct ClaudeNotchCard: View {
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.1)))
             HStack(spacing: 8) {
                 Button("Ask in app") { store.askInApp(approval) }
-                    .buttonStyle(NotchButtonStyle(kind: .quiet))
+                    .buttonStyle(NotchButtonStyle(kind: approval.canApproveHere ? .quiet : .secondary))
+                if !approval.canApproveHere {
+                    Text("Too long to check here")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.gray)
+                }
                 Spacer()
                 Button("Deny") { store.deny(approval) }
                     .buttonStyle(NotchButtonStyle(kind: .secondary))
-                Button("Approve") { store.approve(approval) }
-                    .buttonStyle(NotchButtonStyle(kind: .primary))
-                    .keyboardShortcut(.defaultAction)
+                if approval.canApproveHere {
+                    Button("Approve") { store.approve(approval) }
+                        .buttonStyle(NotchButtonStyle(kind: .primary))
+                }
             }
         }
     }

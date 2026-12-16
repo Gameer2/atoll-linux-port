@@ -1,37 +1,35 @@
 #!/bin/sh
 # Claude Code hook -> custom Atoll notch.
-# Reads the hook's JSON on stdin and posts it to Atoll on this Mac only.
+# Reads the hook's JSON on stdin and posts it to Atoll through a private Unix
+# socket in ~/.atoll (0700). The secret goes in a 0600 header file, never on
+# the command line, so it never appears in the process list.
 # If Atoll is not running, or anything fails, it prints nothing and exits 0,
 # so Claude Code carries on exactly as it would without the notch.
 #
-# Usage in ~/.claude/settings.json:  "$HOME/.atoll/claude-notch-hook.sh <EventName>"
-# Codex (~/.codex/config.toml):       notify = ["/Users/<you>/.atoll/claude-notch-hook.sh", "codex"]
+# Usage in ~/.claude/settings.json:  "$HOME/.atoll/claude-notch-hook.sh" <EventName>
 
-TOKEN_FILE="$HOME/.atoll/claude-token"
-[ -r "$TOKEN_FILE" ] || exit 0
-TOKEN=$(cat "$TOKEN_FILE")
+DIR="$HOME/.atoll"
+SOCK="$DIR/claude.sock"
+HEADER="$DIR/claude-header"
 
-EVENT="$1"
-case "$EVENT" in
+[ -S "$SOCK" ] && [ -r "$HEADER" ] || exit 0
+
+case "$1" in
   PermissionRequest) WAIT=110 ;;
   *) WAIT=2 ;;
 esac
 
-if [ "$EVENT" = "codex" ]; then
-  # Codex passes its JSON as the last argument instead of on stdin.
-  BODY="$2"
-  [ -n "$BODY" ] || exit 0
-  printf '%s' "$BODY" | curl -s --max-time 2 -X POST \
-    -H "X-Atoll-Token: $TOKEN" -H "Content-Type: application/json" \
-    --data-binary @- "http://127.0.0.1:47823/claude" >/dev/null 2>&1
-  exit 0
-fi
+REPLY=$(curl -s --max-time "$WAIT" --unix-socket "$SOCK" -X POST \
+  -H @"$HEADER" -H "Content-Type: application/json" \
+  --data-binary @- "http://localhost/claude" 2>/dev/null) || exit 0
 
-REPLY=$(curl -s --max-time "$WAIT" -X POST \
-  -H "X-Atoll-Token: $TOKEN" -H "Content-Type: application/json" \
-  --data-binary @- "http://127.0.0.1:47823/claude" 2>/dev/null) || exit 0
-
-if [ "$EVENT" = "PermissionRequest" ] && [ -n "$REPLY" ]; then
-  printf '%s' "$REPLY"
+# Only a permission answer is ever passed back to Claude Code, and only if it
+# is exactly one of the two answers Atoll gives.
+if [ "$1" = "PermissionRequest" ]; then
+  case "$REPLY" in
+    '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}' | \
+    '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"The user denied this from the Mac notch."}}}')
+      printf '%s' "$REPLY" ;;
+  esac
 fi
 exit 0

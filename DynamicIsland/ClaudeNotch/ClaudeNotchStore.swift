@@ -17,6 +17,10 @@ struct ClaudeApproval: Identifiable, Equatable {
     let project: String
     let tool: String
     let detail: String
+    /// False when the card cannot show the whole request (long, multi-line, or
+    /// containing invisible/bidirectional characters). Then the notch offers
+    /// only Deny and Ask in app, so nothing is approved unseen.
+    let canApproveHere: Bool
     let receivedAt = Date()
 
     static func == (lhs: ClaudeApproval, rhs: ClaudeApproval) -> Bool { lhs.id == rhs.id }
@@ -160,7 +164,13 @@ final class ClaudeNotchStore: ObservableObject {
         }
         let tool = event["tool_name"] as? String ?? "Tool"
         let input = event["tool_input"] as? [String: Any] ?? [:]
-        let approval = ClaudeApproval(project: project, tool: Self.friendlyToolName(tool), detail: Self.detail(tool: tool, input: input))
+        let full = Self.fullDetail(tool: tool, input: input)
+        let approval = ClaudeApproval(
+            project: project,
+            tool: Self.friendlyToolName(tool),
+            detail: Self.visible(full),
+            canApproveHere: Self.isFullyVisible(full)
+        )
         approvals.append(approval)
         replies[approval.id] = reply
         Self.playSound("Ping")
@@ -171,7 +181,14 @@ final class ClaudeNotchStore: ObservableObject {
         }
     }
 
+    /// A card must have been on screen this long before Approve counts, so a
+    /// click meant for something else cannot approve a card that just appeared.
+    static let approveGuard: TimeInterval = 0.8
+
     func approve(_ approval: ClaudeApproval) {
+        guard approval.canApproveHere,
+              approvals.first?.id == approval.id,
+              Date().timeIntervalSince(approval.receivedAt) >= Self.approveGuard else { return }
         resolve(approval.id, with: #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#)
     }
 
@@ -285,14 +302,32 @@ final class ClaudeNotchStore: ObservableObject {
         }
     }
 
-    static func detail(tool: String, input: [String: Any]) -> String {
-        if let command = input["command"] as? String { return String(command.prefix(160)) }
-        if let path = input["file_path"] as? String ?? input["notebook_path"] as? String {
-            return URL(fileURLWithPath: path).lastPathComponent
-        }
-        if let url = input["url"] as? String { return String(url.prefix(120)) }
-        if let query = input["query"] as? String { return String(query.prefix(120)) }
+    /// The whole request, untrimmed: the command, the full file path, URL or query.
+    static func fullDetail(tool: String, input: [String: Any]) -> String {
+        if let command = input["command"] as? String { return command }
+        if let path = input["file_path"] as? String ?? input["notebook_path"] as? String { return path }
+        if let url = input["url"] as? String { return url }
+        if let query = input["query"] as? String { return query }
         return tool
+    }
+
+    static let maxApprovableLength = 100
+
+    /// Characters that could hide or reorder what the card shows.
+    private static func isHiddenOrControl(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.properties.generalCategory == .control || scalar.properties.generalCategory == .format { return true }
+        return false
+    }
+
+    static func isFullyVisible(_ text: String) -> Bool {
+        guard !text.isEmpty, text.count <= maxApprovableLength else { return false }
+        return !text.unicodeScalars.contains(where: isHiddenOrControl)
+    }
+
+    /// What the card shows: invisible characters made visible, length capped.
+    static func visible(_ text: String) -> String {
+        let cleaned = String(String.UnicodeScalarView(text.unicodeScalars.map { isHiddenOrControl($0) ? "·" : $0 }))
+        return cleaned.count > 160 ? String(cleaned.prefix(159)) + "…" : cleaned
     }
 
     static func describe(tool: String, input: [String: Any]) -> String {
