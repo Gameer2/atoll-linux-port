@@ -12,8 +12,23 @@ import Defaults
 import Foundation
 import IOKit.pwr_mgt
 
+enum NotchAgent: String {
+    case claude, codex
+
+    var name: String { self == .codex ? "Codex" : "Claude" }
+
+    /// The agent's own apps, in the order the notch tries to open them.
+    var appBundleIDs: [String] {
+        switch self {
+        case .claude: return ["com.anthropic.claudefordesktop", "com.apple.Terminal"]
+        case .codex: return ["com.openai.codex", "com.apple.Terminal"]
+        }
+    }
+}
+
 struct ClaudeApproval: Identifiable, Equatable {
     let id = UUID()
+    let agent: NotchAgent
     let project: String
     let tool: String
     let detail: String
@@ -30,6 +45,7 @@ struct ClaudeBanner: Identifiable, Equatable {
     enum Kind { case status, done, waiting, warning }
     let id = UUID()
     let kind: Kind
+    var agent: NotchAgent = .claude
     let title: String
     let subtitle: String
 }
@@ -46,6 +62,8 @@ final class ClaudeNotchStore: ObservableObject {
         var project: String
         var working = false
         var lastEvent = Date()
+        var plan: [String] = []
+        var currentStep: Int?
     }
 
     private var sessions: [String: Session] = [:]
@@ -62,6 +80,7 @@ final class ClaudeNotchStore: ObservableObject {
     /// of the way and lets Claude Code ask as usual.
     static let codingAppBundleIDs: Set<String> = [
         "com.anthropic.claudefordesktop",
+        "com.openai.codex", // ChatGPT app, home of Codex
         "com.apple.Terminal",
         "com.googlecode.iterm2",
         "dev.warp.Warp-Stable",
@@ -98,9 +117,9 @@ final class ClaudeNotchStore: ObservableObject {
 
     // MARK: - Events
 
-    func receive(event: [String: Any], reply: @escaping (String?) -> Void) {
+    func receive(event: [String: Any], agent: NotchAgent = .claude, reply: @escaping (String?) -> Void) {
         let name = event["hook_event_name"] as? String ?? event["type"] as? String ?? ""
-        let sessionID = event["session_id"] as? String ?? "default"
+        let sessionID = agent.rawValue + ":" + (event["session_id"] as? String ?? "default")
         let project = Self.projectName(from: event["cwd"] as? String)
 
         switch name {
@@ -116,16 +135,19 @@ final class ClaudeNotchStore: ObservableObject {
             markWorking(sessionID, project: project, true)
             let tool = event["tool_name"] as? String ?? "Tool"
             let input = event["tool_input"] as? [String: Any] ?? [:]
-            show(ClaudeBanner(kind: .status, title: project, subtitle: Self.describe(tool: tool, input: input)), for: 3.5)
+            // Only plan steps reach the notch, not every action.
+            if let step = advancePlan(sessionID, tool: tool, input: input) {
+                show(ClaudeBanner(kind: .status, agent: agent, title: project, subtitle: step), for: 6)
+            }
             reply(nil)
 
         case "PermissionRequest":
             markWorking(sessionID, project: project, true)
-            requestApproval(event: event, project: project, reply: reply)
+            requestApproval(event: event, agent: agent, project: project, reply: reply)
 
         case "Notification":
             if (event["notification_type"] as? String) == "idle_prompt" {
-                show(ClaudeBanner(kind: .waiting, title: "Claude is waiting for you", subtitle: project), for: 6)
+                show(ClaudeBanner(kind: .waiting, agent: agent, title: "\(agent.name) is waiting for you", subtitle: project), for: 6)
                 Self.playSound("Tink")
             }
             reply(nil)
@@ -133,7 +155,7 @@ final class ClaudeNotchStore: ObservableObject {
         case "Stop":
             markWorking(sessionID, project: project, false)
             let message = event["last_assistant_message"] as? String ?? ""
-            show(ClaudeBanner(kind: .done, title: "Claude finished · \(project)", subtitle: Self.summary(of: message)), for: 7)
+            show(ClaudeBanner(kind: .done, agent: agent, title: "\(agent.name) finished · \(project)", subtitle: Self.summary(of: message)), for: 7)
             Self.playSound("Glass")
             if Defaults[.enableLLMUsageFeature] { LLMUsageManager.shared.refreshAll(force: true) }
             reply(nil)
@@ -145,7 +167,7 @@ final class ClaudeNotchStore: ObservableObject {
 
         case "agent-turn-complete": // Codex `notify`
             let message = event["last-assistant-message"] as? String ?? ""
-            show(ClaudeBanner(kind: .done, title: "Codex finished", subtitle: Self.summary(of: message)), for: 7)
+            show(ClaudeBanner(kind: .done, agent: .codex, title: "Codex finished", subtitle: Self.summary(of: message)), for: 7)
             Self.playSound("Glass")
             reply(nil)
 
@@ -154,9 +176,57 @@ final class ClaudeNotchStore: ObservableObject {
         }
     }
 
+    // MARK: - Plan steps
+
+    /// Reads the agent's own task list (Claude Code's TodoWrite / Task tools,
+    /// the Claude app's plan, Codex's update_plan) and returns a line such as
+    /// "Step 2/5 · Write the tests" when the step in progress changes.
+    private func advancePlan(_ sessionID: String, tool: String, input: [String: Any]) -> String? {
+        guard var session = sessions[sessionID] else { return nil }
+        let before = session.currentStep
+        let oldPlan = session.plan
+
+        func adopt(_ items: [[String: Any]], text: (([String: Any]) -> String?)) {
+            session.plan = items.compactMap(text)
+            session.currentStep = items.firstIndex { ($0["status"] as? String) == "in_progress" }
+        }
+
+        switch tool {
+        case "TodoWrite":
+            adopt(input["todos"] as? [[String: Any]] ?? []) { $0["activeForm"] as? String ?? $0["content"] as? String }
+        case "update_plan": // Codex
+            adopt(input["plan"] as? [[String: Any]] ?? []) { $0["step"] as? String }
+        case "TaskCreate":
+            if let subject = input["subject"] as? String { session.plan.append(subject) }
+        case "TaskUpdate":
+            if (input["status"] as? String) == "in_progress",
+               let id = (input["taskId"] as? String).flatMap(Int.init) ?? (input["taskId"] as? Int),
+               id >= 1, id <= session.plan.count {
+                session.currentStep = id - 1
+            }
+        default:
+            if tool.hasSuffix("update_plan") { // the Claude app's task list
+                if let items = input["items"] as? [[String: Any]] {
+                    adopt(items) { $0["content"] as? String }
+                } else if (input["advance"] as? Bool) == true {
+                    let next = (session.currentStep ?? -1) + 1
+                    session.currentStep = next < session.plan.count ? next : nil
+                } else if let start = input["start"] as? Int, start >= 1, start <= session.plan.count {
+                    session.currentStep = start - 1
+                }
+            }
+        }
+
+        sessions[sessionID] = session
+        guard let index = session.currentStep, index < session.plan.count else { return nil }
+        let previous = before.flatMap { $0 < oldPlan.count ? oldPlan[$0] : nil }
+        guard index != before || session.plan[index] != previous else { return nil }
+        return "Step \(index + 1)/\(session.plan.count) · \(Self.visible(session.plan[index]))"
+    }
+
     // MARK: - Approvals
 
-    private func requestApproval(event: [String: Any], project: String, reply: @escaping (String?) -> Void) {
+    private func requestApproval(event: [String: Any], agent: NotchAgent, project: String, reply: @escaping (String?) -> Void) {
         if let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
            Self.codingAppBundleIDs.contains(front) {
             reply(nil) // user is looking at Claude's own prompt
@@ -166,6 +236,7 @@ final class ClaudeNotchStore: ObservableObject {
         let input = event["tool_input"] as? [String: Any] ?? [:]
         let full = Self.fullDetail(tool: tool, input: input)
         let approval = ClaudeApproval(
+            agent: agent,
             project: project,
             tool: Self.friendlyToolName(tool),
             detail: Self.visible(full),
@@ -254,7 +325,7 @@ final class ClaudeNotchStore: ObservableObject {
             let result = IOPMAssertionCreateWithName(
                 kIOPMAssertPreventUserIdleSystemSleep as CFString,
                 IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                "Claude is working" as CFString,
+                "AI agent is working" as CFString,
                 &sleepAssertion
             )
             hasAssertion = result == kIOReturnSuccess
@@ -267,11 +338,17 @@ final class ClaudeNotchStore: ObservableObject {
     // MARK: - Usage warning
 
     private func checkUsage(_ results: [ProviderID: UsageResult]) {
-        guard case let .success(snapshot)? = results[.claude] else { return }
+        for (provider, agent) in [(ProviderID.claude, NotchAgent.claude), (.codex, .codex)] {
+            guard case let .success(snapshot)? = results[provider] else { continue }
+            checkUsage(snapshot, agent: agent)
+        }
+    }
+
+    private func checkUsage(_ snapshot: UsageSnapshot, agent: NotchAgent) {
         let windows: [(String, UsageLimit?)] = [("5-hour", snapshot.sessionLimit), ("weekly", snapshot.weekLimit)]
         for (label, limit) in windows {
             guard let limit, limit.fraction >= 0.8 else { continue }
-            let key = "\(label)-\(limit.resetsAt?.timeIntervalSince1970 ?? 0)"
+            let key = "\(agent.rawValue)-\(label)-\(limit.resetsAt?.timeIntervalSince1970 ?? 0)"
             guard !warnedWindows.contains(key) else { continue }
             warnedWindows.insert(key)
             var subtitle = "\(Int((limit.fraction * 100).rounded()))% of your \(label) limit used"
@@ -280,7 +357,7 @@ final class ClaudeNotchStore: ObservableObject {
                 formatter.unitsStyle = .short
                 subtitle += " · resets \(formatter.localizedString(for: reset, relativeTo: Date()))"
             }
-            show(ClaudeBanner(kind: .warning, title: "Claude usage is high", subtitle: subtitle), for: 8)
+            show(ClaudeBanner(kind: .warning, agent: agent, title: "\(agent.name) usage is high", subtitle: subtitle), for: 8)
             Self.playSound("Funk")
         }
     }

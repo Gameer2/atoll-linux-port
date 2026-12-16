@@ -211,7 +211,8 @@ final class ClaudeNotchServer {
             respond(connection, status: 400, body: "")
             return
         }
-        ClaudeNotchStore.shared.receive(event: object) { [weak self] reply in
+        let agent: NotchAgent = headers["x-atoll-agent"] == "codex" ? .codex : .claude
+        ClaudeNotchStore.shared.receive(event: object, agent: agent) { [weak self] reply in
             self?.respond(connection, status: 200, body: reply ?? "")
         }
     }

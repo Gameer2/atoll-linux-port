@@ -136,7 +136,7 @@ struct ClaudeNotchCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "hand.raised.fill").foregroundStyle(.yellow)
-                Text("Claude wants to \(approval.tool.lowercased())")
+                Text("\(approval.agent.name) wants to \(approval.tool.lowercased())")
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 if store.approvals.count > 1 {
@@ -173,7 +173,7 @@ struct ClaudeNotchCard: View {
 
     private func bannerView(_ banner: ClaudeBanner) -> some View {
         HStack(spacing: 10) {
-            icon(for: banner.kind)
+            icon(for: banner)
             if banner.kind == .status {
                 Text(banner.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                 Text(banner.subtitle).font(.system(size: 12)).foregroundStyle(.gray).lineLimit(1)
@@ -191,28 +191,28 @@ struct ClaudeNotchCard: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
-            if banner.kind != .status { Self.openClaude() }
+            if banner.kind != .status { Self.open(banner.agent) }
             store.dismissBanner()
         }
     }
 
     @ViewBuilder
-    private func icon(for kind: ClaudeBanner.Kind) -> some View {
-        switch kind {
+    private func icon(for banner: ClaudeBanner) -> some View {
+        let tint = banner.agent == .codex ? Color.white : claudeOrange
+        switch banner.kind {
         case .status:
-            Circle().fill(claudeOrange).frame(width: 8, height: 8)
+            Circle().fill(tint).frame(width: 8, height: 8)
         case .done:
             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
         case .waiting:
-            Image(systemName: "bubble.left.fill").foregroundStyle(claudeOrange)
+            Image(systemName: "bubble.left.fill").foregroundStyle(tint)
         case .warning:
             Image(systemName: "gauge.with.dots.needle.67percent").foregroundStyle(.orange)
         }
     }
 
-    static func openClaude() {
-        let ids = ["com.anthropic.claudefordesktop", "com.apple.Terminal"]
-        for id in ids {
+    static func open(_ agent: NotchAgent) {
+        for id in agent.appBundleIDs {
             if let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first {
                 app.activate()
                 return

@@ -7,6 +7,7 @@
 # so Claude Code carries on exactly as it would without the notch.
 #
 # Usage in ~/.claude/settings.json:  "$HOME/.atoll/claude-notch-hook.sh" <EventName>
+# Usage in ~/.codex/hooks.json:        "$HOME/.atoll/claude-notch-hook.sh" <EventName> codex
 
 DIR="$HOME/.atoll"
 SOCK="$DIR/claude.sock"
@@ -19,8 +20,11 @@ case "$1" in
   *) WAIT=2 ;;
 esac
 
+AGENT="claude"
+[ "$2" = "codex" ] && AGENT="codex"
+
 REPLY=$(curl -s --max-time "$WAIT" --unix-socket "$SOCK" -X POST \
-  -H @"$HEADER" -H "Content-Type: application/json" \
+  -H @"$HEADER" -H "X-Atoll-Agent: $AGENT" -H "Content-Type: application/json" \
   --data-binary @- "http://localhost/claude" 2>/dev/null) || exit 0
 
 # Only a permission answer is ever passed back to Claude Code, and only if it
