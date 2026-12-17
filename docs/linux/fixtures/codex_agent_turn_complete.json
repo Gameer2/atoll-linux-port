@@ -1,0 +1,8 @@
+{
+  "type": "agent-turn-complete",
+  "turn-id": "t-1",
+  "input-messages": [
+    "Add a --verbose flag"
+  ],
+  "last-assistant-message": "Done."
+}

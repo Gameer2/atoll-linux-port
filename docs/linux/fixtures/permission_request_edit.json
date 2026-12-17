@@ -1,0 +1,12 @@
+{
+  "session_id": "0b6f1c2e-5d4a-4e7b-9c1d-2f3a4b5c6d7e",
+  "transcript_path": "/home/user/.claude/projects/-home-user-demo/0b6f1c2e.jsonl",
+  "cwd": "/home/user/demo",
+  "hook_event_name": "PermissionRequest",
+  "tool_name": "Edit",
+  "tool_input": {
+    "file_path": "/home/user/demo/cli.py",
+    "old_string": "a",
+    "new_string": "b"
+  }
+}
